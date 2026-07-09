@@ -25,11 +25,11 @@ sys.path.insert(0, str(Path(__file__).parent))
 from config import (PROC_DIR, PATCH_DIR, MODEL_DIR, BATCH_SIZE,
                     LR, NUM_EPOCHS, GRAD_CLIP, CHECKPOINT_EVERY, SEQUENCE_LEN,
                     RAIN_THRESHOLD_MM, HEAVY_RAIN_MM, LOSS_DETECTION_WEIGHT,
-                    LOSS_HEAVY_WEIGHT, DETECTION_TEMP_MM)
+                    LOSS_HEAVY_WEIGHT, DETECTION_TEMP_MM, RAIN_POS_WEIGHT)
 
 import torch
 import torch.nn as nn
-from torch.utils.data import DataLoader, random_split
+from torch.utils.data import DataLoader, Subset, random_split
 
 import importlib.util as _ilu
 
@@ -60,10 +60,12 @@ class RainfallNowcastLoss(nn.Module):
         reg_loss   = (weights * (log_pred - log_target) ** 2).mean()
 
         rain_target = (target >= RAIN_THRESHOLD_MM).float()
-        rain_prob   = torch.sigmoid((pred - RAIN_THRESHOLD_MM) / DETECTION_TEMP_MM)
-        det_loss    = nn.functional.binary_cross_entropy(
-            rain_prob.clamp(1e-4, 1.0 - 1e-4),
+        rain_logits = (pred - RAIN_THRESHOLD_MM) / DETECTION_TEMP_MM
+        pos_weight  = torch.full((), RAIN_POS_WEIGHT, device=pred.device)
+        det_loss    = nn.functional.binary_cross_entropy_with_logits(
+            rain_logits,
             rain_target,
+            pos_weight=pos_weight,
         )
 
         return reg_loss + LOSS_DETECTION_WEIGHT * det_loss
@@ -107,6 +109,72 @@ class HDF5Dataset(torch.utils.data.Dataset):
         return x, y
 
 
+def split_rain_stats(dataset, indices, threshold=RAIN_THRESHOLD_MM):
+    if not hasattr(dataset, "sample_stats"):
+        return None
+    if not indices:
+        return {"samples": 0, "rainy_patches": 0, "wet_fraction": 0.0, "max_rain": 0.0}
+    stats = [dataset.sample_stats[i] for i in indices]
+    wet = np.array([s["wet_fraction"] for s in stats], dtype=np.float32)
+    max_rain = np.array([s["max_rain"] for s in stats], dtype=np.float32)
+    return {
+        "samples": len(indices),
+        "rainy_patches": int((max_rain >= threshold).sum()),
+        "wet_fraction": float(wet.mean()) if len(wet) else 0.0,
+        "max_rain": float(max_rain.max()) if len(max_rain) else 0.0,
+    }
+
+
+def make_stratified_split(dataset, val_fraction=0.15, seed=42):
+    """Split patch samples so train and validation have similar rain presence."""
+    if not hasattr(dataset, "sample_stats"):
+        n_val = max(1, int(len(dataset) * val_fraction))
+        n_train = len(dataset) - n_val
+        train_ds, val_ds = random_split(
+            dataset,
+            [n_train, n_val],
+            generator=torch.Generator().manual_seed(seed),
+        )
+        return train_ds, val_ds, list(train_ds.indices), list(val_ds.indices)
+
+    rng = np.random.default_rng(seed)
+    rainy = [i for i, s in enumerate(dataset.sample_stats) if s["max_rain"] >= RAIN_THRESHOLD_MM]
+    dry = [i for i, s in enumerate(dataset.sample_stats) if s["max_rain"] < RAIN_THRESHOLD_MM]
+    rng.shuffle(rainy)
+    rng.shuffle(dry)
+
+    def val_count(n):
+        if n <= 1:
+            return 0
+        return max(1, int(round(n * val_fraction)))
+
+    n_val_rainy = val_count(len(rainy))
+    n_val_dry = val_count(len(dry))
+
+    val_idx = rainy[:n_val_rainy] + dry[:n_val_dry]
+    train_idx = rainy[n_val_rainy:] + dry[n_val_dry:]
+    rng.shuffle(train_idx)
+    rng.shuffle(val_idx)
+
+    return Subset(dataset, train_idx), Subset(dataset, val_idx), train_idx, val_idx
+
+
+def print_split_summary(dataset, train_idx, val_idx):
+    train_stats = split_rain_stats(dataset, train_idx)
+    val_stats = split_rain_stats(dataset, val_idx)
+    if train_stats is None or val_stats is None:
+        return
+
+    print("Patch split rain summary:")
+    print(f"  train samples       : {train_stats['samples']}")
+    print(f"  train rainy patches : {train_stats['rainy_patches']}")
+    print(f"  train mean wet frac : {train_stats['wet_fraction'] * 100:.2f}%")
+    print(f"  train max rain      : {train_stats['max_rain']:.2f} mm/hr")
+    print(f"  val samples         : {val_stats['samples']}")
+    print(f"  val rainy patches   : {val_stats['rainy_patches']}")
+    print(f"  val mean wet frac   : {val_stats['wet_fraction'] * 100:.2f}%")
+    print(f"  val max rain        : {val_stats['max_rain']:.2f} mm/hr")
+
 # ── training ──────────────────────────────────────────────────────────────────
 
 def train(resume=None, use_hdf5=False, epochs=None):
@@ -128,10 +196,10 @@ def train(resume=None, use_hdf5=False, epochs=None):
         print("No training samples found. Run 01_download_goes.py and 02_preprocess.py first.")
         return
 
-    n_val   = max(1, int(len(full_ds) * 0.15))
-    n_train = len(full_ds) - n_val
-    train_ds, val_ds = random_split(full_ds, [n_train, n_val],
-                                    generator=torch.Generator().manual_seed(42))
+    train_ds, val_ds, train_idx, val_idx = make_stratified_split(full_ds, val_fraction=0.15, seed=42)
+    n_train = len(train_ds)
+    n_val = len(val_ds)
+    print_split_summary(full_ds, train_idx, val_idx)
 
     # num_workers=0 on Windows: spawn-based multiprocessing can't unpickle
     # datasets loaded via importlib, so keep loading in the main process.
@@ -242,7 +310,7 @@ def train(resume=None, use_hdf5=False, epochs=None):
                 best_val_loss = ckpt_best_val_loss
                 best_path = MODEL_DIR / "best_model.pt"
                 torch.save(model.state_dict(), best_path)
-                print(f"  ✓ new best → {best_path}")
+                print(f"  new best -> {best_path}")
 
     print(f"\nTraining complete. Best val loss: {best_val_loss:.4f}")
     print(f"Best model: {MODEL_DIR / 'best_model.pt'}")

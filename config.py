@@ -38,6 +38,16 @@ CADENCE_MIN      = 10   # GOES full-disk scan repeat
 # ── Spatial ────────────────────────────────────────────────────────────────────
 PATCH_SIZE   = 128   # reduced from 256 for Quadro P2000 (5 GB VRAM)
 PATCH_STRIDE = 64    # 50 % overlap during extraction
+# ── Patch sampling ─────────────────────────────────────────────────────────────
+# Generate candidate patches on a stride grid, then keep a balanced subset.
+# This avoids training on thousands of mostly dry/space patches per sequence.
+PATCHES_PER_SEQ        = 64
+RAINY_PATCHES_PER_SEQ  = 32
+HARD_DRY_PATCHES_PER_SEQ = 16  # convective/cold cloud but little or no rain
+RANDOM_DRY_PATCHES_PER_SEQ = 16
+MIN_VALID_PATCH_FRACTION = 0.50
+RAIN_PATCH_MIN_WET_FRACTION = 0.001
+CONV_PATCH_MIN_FRACTION = 0.05
 
 # ── Geophysical thresholds ─────────────────────────────────────────────────────
 BT_CONV_K   = 240.0  # Band-13 BT below this → deep convective cloud
@@ -68,3 +78,8 @@ HEAVY_RAIN_MM         = 10.0
 LOSS_DETECTION_WEIGHT = 0.75
 LOSS_HEAVY_WEIGHT     = 4.0
 DETECTION_TEMP_MM     = 0.5
+# Pixel-level rain frequency is ~4-5% even inside patches selected as "rainy"
+# (patch-level balancing doesn't fix per-pixel imbalance). Weight positive
+# (raining) pixels ~(1 - wet_fraction) / wet_fraction so the detection loss
+# doesn't just learn to predict "no rain" everywhere.
+RAIN_POS_WEIGHT       = 20.0
