@@ -11,7 +11,6 @@ from config import (PROC_DIR, PATCH_DIR, MODEL_DIR, BATCH_SIZE,
                     LR, NUM_EPOCHS, GRAD_CLIP, CHECKPOINT_EVERY, SEQUENCE_LEN,
                     RAIN_THRESHOLD_MM, HEAVY_RAIN_MM, LOSS_DETECTION_WEIGHT,
                     LOSS_HEAVY_WEIGHT, DETECTION_TEMP_MM, RAIN_POS_WEIGHT, SEED)
-
 import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader, Subset, random_split
