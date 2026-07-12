@@ -1,20 +1,5 @@
-"""
-05_train.py
-Training loop for ConvLSTMUNet rainfall prediction.
-
-Usage
------
-    python 05_train.py
-    python 05_train.py --resume models/ckpt_epoch10.pt
-    python 05_train.py --hdf5                    # use pre-extracted HDF5 patches
-
-Requirements
-------------
-    conda install -n vibrio_geoai pytorch torchvision -c pytorch
-    conda install -n vibrio_geoai -c conda-forge h5py tqdm
-"""
-
 import argparse
+import random
 import sys
 from pathlib import Path
 
@@ -25,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from config import (PROC_DIR, PATCH_DIR, MODEL_DIR, BATCH_SIZE,
                     LR, NUM_EPOCHS, GRAD_CLIP, CHECKPOINT_EVERY, SEQUENCE_LEN,
                     RAIN_THRESHOLD_MM, HEAVY_RAIN_MM, LOSS_DETECTION_WEIGHT,
-                    LOSS_HEAVY_WEIGHT, DETECTION_TEMP_MM, RAIN_POS_WEIGHT)
+                    LOSS_HEAVY_WEIGHT, DETECTION_TEMP_MM, RAIN_POS_WEIGHT, SEED)
 
 import torch
 import torch.nn as nn
@@ -178,6 +163,11 @@ def print_split_summary(dataset, train_idx, val_idx):
 # ── training ──────────────────────────────────────────────────────────────────
 
 def train(resume=None, use_hdf5=False, epochs=None):
+    random.seed(SEED)
+    np.random.seed(SEED)
+    torch.manual_seed(SEED)
+    torch.cuda.manual_seed_all(SEED)
+
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Device: {device}")
     total_epochs = epochs or NUM_EPOCHS
@@ -261,6 +251,7 @@ def train(resume=None, use_hdf5=False, epochs=None):
         target_ge1 = []
         pred_max = []
         target_max = []
+        pred_chunks = []
         with torch.no_grad():
             for x, y in tqdm(val_dl, desc=f"  Val   {epoch:03d}", leave=False,
                               unit="batch", dynamic_ncols=True):
@@ -275,6 +266,9 @@ def train(resume=None, use_hdf5=False, epochs=None):
                 target_ge1.append(float((y >= RAIN_THRESHOLD_MM).float().mean().item()))
                 pred_max.append(float(pred.max().item()))
                 target_max.append(float(y.max().item()))
+                # kept to check whether the whole upper tail is rising, or just
+                # the single hardest pixel (pred_max) while everything else stalls
+                pred_chunks.append(pred.detach().float().cpu().numpy().ravel())
 
         val_loss /= len(val_dl)
         csi = float(np.mean(csi_vals))
@@ -282,16 +276,20 @@ def train(resume=None, use_hdf5=False, epochs=None):
         y_wet = float(np.mean(target_ge1))
         p_max = float(np.max(pred_max))
         y_max = float(np.max(target_max))
+        pred_all = np.concatenate(pred_chunks)
+        p95 = float(np.percentile(pred_all, 95))
+        p99 = float(np.percentile(pred_all, 99))
         scheduler.step()
 
         epoch_bar.set_postfix(
             train=f"{train_loss:.4f}", val=f"{val_loss:.4f}",
-            CSI=f"{csi:.3f}", wet=f"{p_wet:.3f}")
+            CSI=f"{csi:.3f}", wet=f"{p_wet:.3f}", p99=f"{p99:.3f}")
         tqdm.write(f"Epoch {epoch:03d}/{total_epochs}  "
                    f"train={train_loss:.4f}  val={val_loss:.4f}  "
                    f"CSI@{RAIN_THRESHOLD_MM:g}mm={csi:.3f}  "
                    f"pred>=1mm={p_wet*100:.1f}%  target>=1mm={y_wet*100:.1f}%  "
-                   f"pred_max={p_max:.2f}  target_max={y_max:.2f}")
+                   f"pred_max={p_max:.2f}  pred_p99={p99:.3f}  pred_p95={p95:.3f}  "
+                   f"target_max={y_max:.2f}")
 
         # ── checkpointing ─────────────────────────────────────────────────────
         if epoch % CHECKPOINT_EVERY == 0 or val_loss < best_val_loss:

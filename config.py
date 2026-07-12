@@ -61,6 +61,11 @@ SW_CIRRUS_K = -2.0   # split-window (B15-B13) < this → deep convective, not th
 GOOD_DQF      = frozenset({0})      # strict
 USABLE_DQF    = frozenset({0, 1})   # relaxed (default for training)
 
+# ── Reproducibility ───────────────────────────────────────────────────────────
+# fixes model init, DataLoader shuffle order, and augmentation randomness so
+# repeated runs with the same hyperparameters are actually comparable
+SEED = 42
+
 # ── Model ──────────────────────────────────────────────────────────────────────
 MODEL_TYPE    = "convlstm"  # "convlstm" | "vivit"
 IN_CHANNELS   = 3           # [B08_BT, B13_BT, B15_BT-B13_BT]
