@@ -10,7 +10,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 from config import (PROC_DIR, PATCH_DIR, MODEL_DIR, BATCH_SIZE,
                     LR, NUM_EPOCHS, GRAD_CLIP, CHECKPOINT_EVERY, SEQUENCE_LEN,
                     RAIN_THRESHOLD_MM, HEAVY_RAIN_MM, LOSS_DETECTION_WEIGHT,
-                    LOSS_HEAVY_WEIGHT, DETECTION_TEMP_MM, RAIN_POS_WEIGHT, SEED)
+                    LOSS_HEAVY_WEIGHT, DETECTION_TEMP_MM, RAIN_POS_WEIGHT, SEED,
+                    GRAD_ACCUM_STEPS)
 import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader, Subset, random_split
@@ -226,21 +227,28 @@ def train(resume=None, use_hdf5=False, epochs=None):
 
         train_bar = tqdm(train_dl, desc=f"  Train {epoch:03d}", leave=False,
                          unit="batch", dynamic_ncols=True)
-        for x, y in train_bar:
+        n_batches = len(train_dl)
+        optimiser.zero_grad(set_to_none=True)
+        for step, (x, y) in enumerate(train_bar, start=1):
             x, y = x.to(device), y.to(device)
-            optimiser.zero_grad(set_to_none=True)
             with torch.amp.autocast("cuda", enabled=device.type == "cuda"):
                 pred = model(x)
                 loss = criterion(pred, y)
-            scaler.scale(loss).backward()
-            scaler.unscale_(optimiser)
-            nn.utils.clip_grad_norm_(model.parameters(), GRAD_CLIP)
-            scaler.step(optimiser)
-            scaler.update()
+            # scale down before backward so GRAD_ACCUM_STEPS accumulated
+            # gradients approximate the average over those steps, not the sum
+            scaler.scale(loss / GRAD_ACCUM_STEPS).backward()
+
+            if step % GRAD_ACCUM_STEPS == 0 or step == n_batches:
+                scaler.unscale_(optimiser)
+                nn.utils.clip_grad_norm_(model.parameters(), GRAD_CLIP)
+                scaler.step(optimiser)
+                scaler.update()
+                optimiser.zero_grad(set_to_none=True)
+
             train_loss += loss.item()
             train_bar.set_postfix(loss=f"{loss.item():.4f}")
 
-        train_loss /= len(train_dl)
+        train_loss /= n_batches
 
         # ── validation ────────────────────────────────────────────────────────
         model.eval()

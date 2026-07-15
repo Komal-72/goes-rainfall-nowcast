@@ -8,10 +8,6 @@ Usage
     python 01_download_goes.py --sat GOES-18 --start 2026-05-05T09:00 --end 2026-05-05T12:00
     python 01_download_goes.py --sat GOES-18 --start 2026-05-05T09:00 --end 2026-05-05T12:00 --no_labels
 
-Requirements
-------------
-    conda install -n vibrio_geoai -c conda-forge s3fs tqdm
-"""
 
 import argparse
 import re
@@ -79,7 +75,7 @@ def download_file(fs, s3_path, out_dir):
     local = out_dir / Path(s3_path).name
     if local.exists() and local.stat().st_size > 0:
         return local, False   # already cached
-    print(f"  ↓  {Path(s3_path).name}")
+    print(f"  ..  {Path(s3_path).name}")
     fs.get(s3_path, str(local))
     return local, True
 
@@ -98,7 +94,7 @@ def download_range(sat, start_dt, end_dt, download_labels=True):
         doy  = date_to_doy(current)
         hour = current.hour
 
-        print(f"\n── {sat}  {current.strftime('%Y-%m-%d %H:%M')} UTC ──")
+        print(f"\n-- {sat}  {current.strftime('%Y-%m-%d %H:%M')} UTC --")
 
         # ── L1b bands ──────────────────────────────────────────────────────────
         l1b_files = list_hour_files(fs, bucket, "ABI-L1b-RadF", year, doy, hour)
@@ -132,7 +128,7 @@ def download_range(sat, start_dt, end_dt, download_labels=True):
 
         current += timedelta(minutes=10)
 
-    print(f"\n── Done. {total_new} new files downloaded to {RAW_DIR} ──")
+    print(f"\n-- Done. {total_new} new files downloaded to {RAW_DIR} --")
 
 
 def parse_args():

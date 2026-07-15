@@ -171,7 +171,7 @@ def main():
 
         is_new, stem = process_triplet(b8, b13, b15, rr, PROC_DIR, args.overwrite)
         if is_new:
-            print(f"  processed → {stem}.npz")
+            print(f"  processed -> {stem}.npz")
             done += 1
         else:
             skipped += 1

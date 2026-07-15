@@ -72,6 +72,11 @@ IN_CHANNELS   = 3           # [B08_BT, B13_BT, B15_BT-B13_BT]
 HIDDEN_DIMS   = [64, 128, 256]
 KERNEL_SIZE   = 3
 BATCH_SIZE    = 1
+# rare extreme-rain patches (see RAIN_POS_WEIGHT) can otherwise dominate a
+# single BATCH_SIZE=1 step and wipe out prior progress; accumulate gradients
+# over several patches (effective batch = BATCH_SIZE * GRAD_ACCUM_STEPS) so
+# one outlier patch is averaged against others instead of acting alone
+GRAD_ACCUM_STEPS = 4
 LR            = 1e-4
 NUM_EPOCHS    = 50
 GRAD_CLIP     = 1.0
